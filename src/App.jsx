@@ -1,4 +1,135 @@
-import React, { useState, useEffect } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+
+const PARAMETERS = [
+  {
+    key: 'spotPrice',
+    label: 'Spot price',
+    symbol: 'S',
+    unit: 'USD',
+    step: '0.01',
+    min: '0.01',
+    max: '100000',
+    help: {
+      title: 'Spot price',
+      body: 'The current price of the asset underneath the option.',
+      impact: 'A higher spot generally lifts a call and lowers a put.'
+    }
+  },
+  {
+    key: 'strikePrice',
+    label: 'Strike price',
+    symbol: 'K',
+    unit: 'USD',
+    step: '0.01',
+    min: '0.01',
+    max: '100000',
+    help: {
+      title: 'Strike price',
+      body: 'The price written into the contract for buying or selling the asset.',
+      impact: 'It is the reference point that makes an option in or out of the money.'
+    }
+  },
+  {
+    key: 'timeToMaturity',
+    label: 'Time to maturity',
+    symbol: 'T',
+    unit: 'YEARS',
+    step: '0.05',
+    min: '0',
+    max: '30',
+    help: {
+      title: 'Time to maturity',
+      body: 'The time remaining until the option expires, expressed in years.',
+      impact: 'More time can give the underlying longer to move.'
+    }
+  },
+  {
+    key: 'volatility',
+    label: 'Volatility',
+    symbol: 'σ',
+    unit: '%',
+    percentage: true,
+    step: '0.1',
+    min: '0',
+    max: '300',
+    help: {
+      title: 'Volatility',
+      body: 'The expected annualized variation in the underlying asset price.',
+      impact: 'Higher volatility generally raises both call and put values.'
+    }
+  },
+  {
+    key: 'riskFreeRate',
+    label: 'Risk-free rate',
+    symbol: 'r',
+    unit: '%',
+    percentage: true,
+    step: '0.1',
+    min: '-10',
+    max: '100',
+    help: {
+      title: 'Risk-free rate',
+      body: 'The annualized rate used to discount the strike price back to today.',
+      impact: 'It affects calls and puts in opposite directions.'
+    }
+  }
+];
+
+const normalCDF = (x) => {
+  const absoluteX = Math.abs(x);
+  const t = 1 / (1 + 0.2316419 * absoluteX);
+  const density = 0.3989423 * Math.exp((-absoluteX * absoluteX) / 2);
+  const tail = density * t * (
+    0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))
+  );
+
+  return x >= 0 ? 1 - tail : tail;
+};
+
+const calculateBlackScholes = (spot, strike, time, volatility, rate, type) => {
+  if (spot <= 0 || strike <= 0) return 0;
+
+  if (time <= 0) {
+    return type === 'call' ? Math.max(spot - strike, 0) : Math.max(strike - spot, 0);
+  }
+
+  const discountedStrike = strike * Math.exp(-rate * time);
+  if (volatility <= 0) {
+    return type === 'call'
+      ? Math.max(spot - discountedStrike, 0)
+      : Math.max(discountedStrike - spot, 0);
+  }
+
+  const rootTime = Math.sqrt(time);
+  const d1 = (Math.log(spot / strike) + (rate + 0.5 * volatility * volatility) * time)
+    / (volatility * rootTime);
+  const d2 = d1 - volatility * rootTime;
+
+  return type === 'call'
+    ? spot * normalCDF(d1) - discountedStrike * normalCDF(d2)
+    : discountedStrike * normalCDF(-d2) - spot * normalCDF(-d1);
+};
+
+const formatMoney = (value) => `$${value.toFixed(2)}`;
+const formatPercent = (value) => `${(value * 100).toFixed(1)}%`;
+
+const DirectionArrow = ({ direction = 'up-right' }) => (
+  <svg className="direction-arrow" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path
+      d={direction === 'down-right' ? 'M7 7 17 17M8 17h9V8' : 'M7 17 17 7M8 7h9v9'}
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const getHeatColor = (value, min, max) => {
+  const intensity = max === min ? 0.5 : (value - min) / (max - min);
+  const lightness = 18 + intensity * 49;
+  return `hsl(0 0% ${lightness}%)`;
+};
 
 function App() {
   const [params, setParams] = useState({
@@ -8,336 +139,564 @@ function App() {
     volatility: 0.2,
     riskFreeRate: 0.05
   });
+  const [activeOption, setActiveOption] = useState('call');
+  const [tooltip, setTooltip] = useState(null);
+  const [heatmapNote, setHeatmapNote] = useState(null);
+  const tooltipRef = useRef(null);
+  const tooltipDismissTimerRef = useRef(null);
+  const tooltipCloseTimerRef = useRef(null);
 
-  const [callValue, setCallValue] = useState(0);
-  const [putValue, setPutValue] = useState(0);
+  const prices = useMemo(() => ({
+    call: calculateBlackScholes(
+      params.spotPrice,
+      params.strikePrice,
+      params.timeToMaturity,
+      params.volatility,
+      params.riskFreeRate,
+      'call'
+    ),
+    put: calculateBlackScholes(
+      params.spotPrice,
+      params.strikePrice,
+      params.timeToMaturity,
+      params.volatility,
+      params.riskFreeRate,
+      'put'
+    )
+  }), [params]);
 
-  // Black-Scholes calculation
-  const normalCDF = (x) => {
-    const t = 1 / (1 + 0.2316419 * Math.abs(x));
-    const d = 0.3989423 * Math.exp(-x * x / 2);
-    const prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-    return x > 0 ? 1 - prob : prob;
+  const heatmap = useMemo(() => {
+    const strike = Math.max(params.strikePrice, 0.01);
+    const spots = Array.from({ length: 9 }, (_, index) => strike * (0.7 + index * 0.075));
+    const firstVolatility = Math.max(0.01, params.volatility - 0.15);
+    const volatilities = Array.from({ length: 7 }, (_, index) => firstVolatility + index * 0.05);
+    const cells = volatilities.map((volatility) => spots.map((spot) => ({
+      spot,
+      volatility,
+      call: calculateBlackScholes(spot, strike, params.timeToMaturity, volatility, params.riskFreeRate, 'call'),
+      put: calculateBlackScholes(spot, strike, params.timeToMaturity, volatility, params.riskFreeRate, 'put')
+    })));
+    const values = cells.flatMap((row) => row.map((cell) => cell[activeOption]));
+
+    return {
+      spots,
+      volatilities,
+      cells,
+      min: Math.min(...values),
+      max: Math.max(...values)
+    };
+  }, [params, activeOption]);
+
+  const moneyness = params.spotPrice / Math.max(params.strikePrice, 0.01);
+  const moneynessLabel = Math.abs(moneyness - 1) < 0.025
+    ? 'At the money'
+    : moneyness > 1
+      ? 'Above the strike'
+      : 'Below the strike';
+
+  useEffect(() => {
+    const revealItems = document.querySelectorAll('.reveal');
+    const heroCopy = document.querySelector('.hero-copy');
+    const heroFrame = window.requestAnimationFrame(() => heroCopy?.classList.add('is-visible'));
+    if (!('IntersectionObserver' in window)) {
+      revealItems.forEach((item) => item.classList.add('is-visible'));
+      return () => window.cancelAnimationFrame(heroFrame);
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -5% 0px' });
+
+    revealItems.forEach((item) => observer.observe(item));
+    return () => {
+      window.cancelAnimationFrame(heroFrame);
+      observer.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tooltip && tooltipRef.current) {
+      tooltipRef.current.style.left = `${tooltip.x}px`;
+      tooltipRef.current.style.top = `${tooltip.y}px`;
+    }
+  }, [tooltip]);
+
+  const positionTooltip = (x, y) => {
+    const maxLeft = Math.max(12, window.innerWidth - 316);
+    const tooltipBottomSpace = window.innerWidth <= 720 ? 340 : 280;
+    const maxTop = Math.max(12, window.innerHeight - tooltipBottomSpace);
+    return {
+      x: Math.max(12, Math.min(x + 16, maxLeft)),
+      y: Math.max(12, Math.min(y + 18, maxTop))
+    };
   };
 
-  const calculateBS = (S, K, T, sigma, r, type = 'call') => {
-    if (T <= 0) return type === 'call' ? Math.max(S - K, 0) : Math.max(K - S, 0);
-    
-    const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * Math.sqrt(T));
-    const d2 = d1 - sigma * Math.sqrt(T);
-    
-    if (type === 'call') {
-      return S * normalCDF(d1) - K * Math.exp(-r * T) * normalCDF(d2);
+  const clearDismissTimers = (dismissTimerRef, closeTimerRef) => {
+    window.clearTimeout(dismissTimerRef.current);
+    window.clearTimeout(closeTimerRef.current);
+    dismissTimerRef.current = null;
+    closeTimerRef.current = null;
+  };
+
+  const scheduleTouchDismiss = (setter, dismissTimerRef, closeTimerRef, id) => {
+    clearDismissTimers(dismissTimerRef, closeTimerRef);
+    dismissTimerRef.current = window.setTimeout(() => {
+      setter((current) => current?.id === id ? { ...current, isClosing: true } : current);
+      closeTimerRef.current = window.setTimeout(() => {
+        setter((current) => current?.id === id ? null : current);
+        closeTimerRef.current = null;
+      }, 280);
+      dismissTimerRef.current = null;
+    }, 5000);
+  };
+
+  const showTooltip = (event, content, id, fromFocus = false) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = fromFocus ? bounds.right : event.clientX;
+    const y = fromFocus ? bounds.top + bounds.height / 2 : event.clientY;
+    const nextTooltip = { ...content, id, isTouch: event.pointerType === 'touch', isClosing: false, ...positionTooltip(x, y) };
+    clearDismissTimers(tooltipDismissTimerRef, tooltipCloseTimerRef);
+    setTooltip(nextTooltip);
+    if (nextTooltip.isTouch) scheduleTouchDismiss(setTooltip, tooltipDismissTimerRef, tooltipCloseTimerRef, id);
+  };
+
+  const moveTooltip = (event) => {
+    if (!tooltipRef.current) return;
+    const position = positionTooltip(event.clientX, event.clientY);
+    tooltipRef.current.style.left = `${position.x}px`;
+    tooltipRef.current.style.top = `${position.y}px`;
+  };
+
+  const hideTooltip = () => {
+    if (tooltip?.isTouch) {
+      const id = tooltip.id;
+      window.clearTimeout(tooltipDismissTimerRef.current);
+      tooltipDismissTimerRef.current = null;
+      if (!tooltip.isClosing) setTooltip((current) => current ? { ...current, isClosing: true } : null);
+      if (!tooltipCloseTimerRef.current) {
+        tooltipCloseTimerRef.current = window.setTimeout(() => {
+          setTooltip((current) => current?.id === id ? null : current);
+          tooltipCloseTimerRef.current = null;
+        }, 280);
+      }
+      return;
+    }
+    clearDismissTimers(tooltipDismissTimerRef, tooltipCloseTimerRef);
+    setTooltip(null);
+  };
+
+  const clearHeatmapNote = () => {
+    setHeatmapNote(null);
+  };
+
+  useEffect(() => () => {
+    window.clearTimeout(tooltipDismissTimerRef.current);
+    window.clearTimeout(tooltipCloseTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!tooltip?.isTouch) return undefined;
+
+    const dismissOnScroll = () => {
+      if (tooltipCloseTimerRef.current) return;
+      window.clearTimeout(tooltipDismissTimerRef.current);
+      tooltipDismissTimerRef.current = null;
+      setTooltip((current) => current?.isTouch ? { ...current, isClosing: true } : current);
+      tooltipCloseTimerRef.current = window.setTimeout(() => {
+        setTooltip((current) => current?.isTouch ? null : current);
+        tooltipCloseTimerRef.current = null;
+      }, 280);
+    };
+
+    window.addEventListener('scroll', dismissOnScroll, { passive: true });
+    return () => window.removeEventListener('scroll', dismissOnScroll);
+  }, [tooltip?.isTouch]);
+
+  const handleValueChange = (field, rawValue, isPercentage) => {
+    const parsed = Number.parseFloat(rawValue);
+    const value = Number.isFinite(parsed) ? parsed : 0;
+    clearDismissTimers(tooltipDismissTimerRef, tooltipCloseTimerRef);
+    setTooltip(null);
+    clearHeatmapNote();
+    setParams((current) => ({
+      ...current,
+      [field]: isPercentage ? value / 100 : value
+    }));
+  };
+
+  const handleTouchInfo = (event, content, id) => {
+    if (event.pointerType !== 'touch') return;
+    if (tooltip?.id === id) {
+      hideTooltip();
     } else {
-      return K * Math.exp(-r * T) * normalCDF(-d2) - S * normalCDF(-d1);
+      showTooltip(event, content, id);
     }
   };
 
-  useEffect(() => {
-    const call = calculateBS(params.spotPrice, params.strikePrice, params.timeToMaturity, params.volatility, params.riskFreeRate, 'call');
-    const put = calculateBS(params.spotPrice, params.strikePrice, params.timeToMaturity, params.volatility, params.riskFreeRate, 'put');
-    setCallValue(call);
-    setPutValue(put);
-  }, [params]);
-
-  // Generate heatmap data - similar to reference image
-  const generateHeatmapData = (type) => {
-    const spotMin = params.strikePrice * 0.7;
-    const spotMax = params.strikePrice * 1.3;
-    const spotRange = Array.from({ length: 10 }, (_, i) => spotMin + (spotMax - spotMin) * (i / 9));
-    
-    const volMin = 0.1;
-    const volMax = 0.5;
-    const volRange = Array.from({ length: 6 }, (_, i) => volMin + (volMax - volMin) * (i / 5));
-    
-    return volRange.map((vol) => 
-      spotRange.map((spot) => {
-        const value = calculateBS(spot, params.strikePrice, params.timeToMaturity, vol, params.riskFreeRate, type);
-        return {
-          spot,
-          vol,
-          value
-        };
-      })
-    );
+  const handleHeatmapTouch = (event, content, id) => {
+    if (event.pointerType !== 'touch') return;
+    clearDismissTimers(tooltipDismissTimerRef, tooltipCloseTimerRef);
+    setTooltip(null);
+    if (heatmapNote?.id === id) {
+      setHeatmapNote(null);
+      return;
+    }
+    const nextNote = { ...content, id, isClosing: false };
+    setHeatmapNote(nextNote);
   };
 
-  const callHeatmapData = generateHeatmapData('call');
-  const putHeatmapData = generateHeatmapData('put');
+  const infoTriggerProps = (content, id) => ({
+    className: 'info-trigger',
+    type: 'button',
+    'aria-label': `About ${content.title}: ${content.body}`,
+    'aria-describedby': tooltip?.id === id ? 'cursor-info-bubble' : undefined,
+    onPointerEnter: (event) => {
+      if (event.pointerType !== 'touch') showTooltip(event, content, id);
+    },
+    onPointerMove: moveTooltip,
+    onPointerLeave: (event) => {
+      if (event.pointerType !== 'touch') hideTooltip();
+    },
+    onPointerDown: (event) => handleTouchInfo(event, content, id),
+    onFocus: (event) => {
+      if (event.currentTarget.matches(':focus-visible')) showTooltip(event, content, id, true);
+    },
+    onBlur: hideTooltip
+  });
 
-  const handleInputChange = (field, value) => {
-    setParams(prev => ({ ...prev, [field]: parseFloat(value) || 0 }));
+  const heatmapInfo = (cell) => {
+    const optionLabel = activeOption === 'call' ? 'Call' : 'Put';
+    const value = cell[activeOption];
+    const currentValue = prices[activeOption];
+    const difference = value - currentValue;
+    const threshold = Math.max(0.1, currentValue * 0.12);
+    const assessmentType = difference < -threshold ? 'lower' : difference > threshold ? 'higher' : 'similar';
+    const assessment = assessmentType === 'lower'
+      ? 'Cheaper than the current model value'
+      : assessmentType === 'higher'
+        ? 'More expensive than the current model value'
+        : 'Close to the current model value';
+    const distanceFromStrike = Math.abs(cell.spot - params.strikePrice);
+    const atStrike = distanceFromStrike <= params.strikePrice * 0.01;
+    const inTheMoney = activeOption === 'call'
+      ? cell.spot > params.strikePrice
+      : cell.spot < params.strikePrice;
+    const moneynessReason = atStrike
+      ? 'Spot is near the strike, so most of the premium comes from the chance of a favorable move before expiry.'
+      : inTheMoney
+        ? `The ${optionLabel.toLowerCase()} is in the money: spot is ${formatMoney(distanceFromStrike)} ${cell.spot > params.strikePrice ? 'above' : 'below'} strike, adding intrinsic value.`
+        : `The ${optionLabel.toLowerCase()} is out of the money: spot is ${formatMoney(distanceFromStrike)} ${cell.spot > params.strikePrice ? 'above' : 'below'} strike, so its premium mainly reflects the chance of reaching the strike.`;
+    const volatilityDifference = cell.volatility - params.volatility;
+    const volatilityReason = volatilityDifference > 0.025
+      ? `Volatility is higher than your ${formatPercent(params.volatility)} input, which increases the premium by widening possible outcomes.`
+      : volatilityDifference < -0.025
+        ? `Volatility is lower than your ${formatPercent(params.volatility)} input, which reduces the premium.`
+        : 'Volatility is close to your current input.';
+
+    return {
+      title: formatMoney(value),
+      body: `${optionLabel} value at spot ${formatMoney(cell.spot)} and volatility ${formatPercent(cell.volatility)}.`,
+      assessment,
+      assessmentType,
+      reason: `${moneynessReason} ${volatilityReason}`,
+      reference: formatMoney(currentValue),
+      impact: `Strike ${formatMoney(params.strikePrice)} · ${params.timeToMaturity.toFixed(2)} years remaining.`
+    };
   };
 
-  // Get color based on value for heatmap - using purple gradient only
-  const getHeatmapColor = (value, minVal, maxVal) => {
-    const normalized = (value - minVal) / (maxVal - minVal);
-    
-    // Purple gradient from dark to light
-    if (normalized < 0.14) return '#2d1b3d'; // Very dark purple
-    if (normalized < 0.28) return '#3d1a4d'; // Deep purple
-    if (normalized < 0.42) return '#5a2d6b'; // Dark purple
-    if (normalized < 0.56) return '#7d4a9d'; // Medium purple
-    if (normalized < 0.70) return '#9b6dba'; // Light medium purple
-    if (normalized < 0.85) return '#b895d1'; // Light purple
-    return '#d4b5e8'; // Lightest purple for highest values
-  };
-
-  const callValues = callHeatmapData.flat().map(d => d.value);
-  const putValues = putHeatmapData.flat().map(d => d.value);
-  const callMin = Math.min(...callValues);
-  const callMax = Math.max(...callValues);
-  const putMin = Math.min(...putValues);
-  const putMax = Math.max(...putValues);
-
-  const spotLabels = callHeatmapData[0].map(d => d.spot.toFixed(1));
-  const volLabels = callHeatmapData.map(row => row[0].vol.toFixed(2));
+  const heatmapId = (rowIndex, columnIndex) => `heat-${rowIndex}-${columnIndex}-${activeOption}`;
 
   return (
-    <div className="min-h-screen bg-black relative overflow-hidden">
-      {/* Animated Metallic Abstract Background */}
-      <div className="absolute inset-0 overflow-hidden">
-        <div 
-          className="absolute inset-0"
-          style={{
-            background: `
-              radial-gradient(ellipse at 20% 30%, rgba(100, 100, 100, 0.4) 0%, transparent 50%),
-              radial-gradient(ellipse at 80% 70%, rgba(150, 150, 150, 0.3) 0%, transparent 50%),
-              radial-gradient(ellipse at 50% 50%, rgba(120, 120, 120, 0.2) 0%, transparent 50%),
-              radial-gradient(ellipse at 10% 80%, rgba(90, 90, 90, 0.3) 0%, transparent 50%)
-            `,
-            animation: 'metalFlow 15s ease-in-out infinite',
-            filter: 'blur(80px)'
-          }}
-        />
-        <div 
-          className="absolute inset-0"
-          style={{
-            background: `
-              radial-gradient(ellipse at 70% 20%, rgba(180, 180, 180, 0.2) 0%, transparent 50%),
-              radial-gradient(ellipse at 30% 60%, rgba(140, 140, 140, 0.25) 0%, transparent 50%),
-              radial-gradient(ellipse at 90% 40%, rgba(110, 110, 110, 0.3) 0%, transparent 50%)
-            `,
-            animation: 'metalFlow2 20s ease-in-out infinite reverse',
-            filter: 'blur(60px)'
-          }}
-        />
-      </div>
-      
-      <style>{`
-        @keyframes metalFlow {
-          0%, 100% { 
-            transform: translate(0, 0) scale(1);
-            opacity: 0.6;
-          }
-          33% { 
-            transform: translate(-30px, 20px) scale(1.1);
-            opacity: 0.8;
-          }
-          66% { 
-            transform: translate(20px, -30px) scale(0.95);
-            opacity: 0.7;
-          }
-        }
-        @keyframes metalFlow2 {
-          0%, 100% { 
-            transform: translate(0, 0) scale(1);
-            opacity: 0.5;
-          }
-          50% { 
-            transform: translate(40px, -20px) scale(1.15);
-            opacity: 0.75;
-          }
-        }
-      `}</style>
-      
-      {/* Hero Section */}
-      <div className="relative overflow-hidden">
-        <div className="absolute inset-0 bg-gradient-to-br from-yellow-500/5 via-transparent to-transparent"></div>
-        <div className="max-w-7xl mx-auto px-6 py-16 relative">
-          <div className="flex items-center justify-between mb-4">
-            <h1 className="text-7xl font-black tracking-tight">
-              <span className="text-white">Black-Scholes</span>
-              <br />
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 via-yellow-500 to-yellow-600">
-                Pricing Model
-              </span>
-            </h1>
-          </div>
-          <p className="text-gray-400 text-xl max-w-2xl">
-            Interactive options pricing calculator with real-time visualization
-          </p>
-        </div>
-      </div>
+    <div className="app-shell" id="top">
+      <div className="grain-layer" aria-hidden="true" />
 
-      <div className="max-w-7xl mx-auto px-6 pb-20 relative">
-        {/* Input Parameters Card */}
-        <div className="bg-white/5 backdrop-blur-xl rounded-3xl p-8 mb-8 border border-white/10">
-          <div className="grid grid-cols-5 gap-6">
-            {[
-              { label: 'Current Asset Price', field: 'spotPrice', step: '0.01' },
-              { label: 'Strike Price', field: 'strikePrice', step: '0.01' },
-              { label: 'Time to Maturity (Years)', field: 'timeToMaturity', step: '0.1' },
-              { label: 'Volatility (σ)', field: 'volatility', step: '0.01' },
-              { label: 'Risk-Free Interest Rate', field: 'riskFreeRate', step: '0.01' }
-            ].map(({ label, field, step }) => (
-              <div key={field}>
-                <label className="block text-gray-400 text-sm mb-2 font-medium">{label}</label>
-                <input
-                  type="number"
-                  step={step}
-                  value={params[field]}
-                  onChange={(e) => handleInputChange(field, e.target.value)}
-                  className="w-full bg-black/50 border border-white/20 rounded-xl px-4 py-3 text-white text-lg font-semibold focus:outline-none focus:border-yellow-500 focus:ring-2 focus:ring-yellow-500/20 transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                />
+      <header className="topbar">
+        <a className="brand-lockup" href="#top" aria-label="Black–Scholes model, back to top">
+          <span className="wordmark">Black–Scholes</span>
+          <span className="brand-name">MODEL / 01</span>
+        </a>
+        <nav className="main-nav" aria-label="Main navigation">
+          <a href="#calculator">Calculator</a>
+          <a href="#sensitivity">Sensitivity</a>
+          <a href="#model-notes">Model notes</a>
+        </nav>
+        <a className="header-cta" href="#calculator">Open calculator <span><DirectionArrow /></span></a>
+      </header>
+
+      <main>
+        <section className="hero-section page-width" aria-labelledby="hero-title">
+          <div className="hero-art" aria-hidden="true">
+            <span className="hero-bokeh hero-bokeh-rose" />
+            <span className="hero-bokeh hero-bokeh-plum" />
+            <span className="hero-bokeh hero-bokeh-amber" />
+          </div>
+          <div className="hero-copy reveal">
+            <div className="eyebrow"><span className="eyebrow-dot" /> BLACK–SCHOLES / INTERACTIVE PRICING MODEL</div>
+            <h1 id="hero-title">The price of<br /><span>possibility.</span></h1>
+            <div className="hero-support">
+              <p className="hero-description">
+                See how time, volatility, and market conditions shape the theoretical value of an option.
+                Change a parameter. Follow the signal.
+              </p>
+              <span className="hero-note">S / K <b>{moneyness.toFixed(2)}×</b><i /> VOLATILITY <b>{formatPercent(params.volatility)}</b></span>
+            </div>
+          </div>
+        </section>
+
+        <section className="calculator-section page-width" id="calculator" aria-labelledby="calculator-heading">
+          <div className="section-heading reveal">
+            <div className="section-index">01 <span>—</span> INPUTS</div>
+            <div>
+              <h2 id="calculator-heading">Set the conditions.</h2>
+              <p>Start with a market snapshot. The model recalculates as your assumptions change.</p>
+            </div>
+          </div>
+
+          <div className="workspace-layout">
+            <div className="input-panel glass-panel reveal">
+              <div className="panel-heading">
+                <div>
+                  <span className="micro-label">MODEL PARAMETERS</span>
+                  <h3>Market inputs</h3>
+                </div>
+                <span className="panel-index">S · K · T · σ · r</span>
               </div>
-            ))}
-          </div>
-        </div>
 
-        {/* Option Values */}
-        <div className="grid grid-cols-2 gap-6 mb-12">
-          <div className="bg-gradient-to-br from-green-500/10 to-green-600/5 backdrop-blur-xl rounded-3xl p-8 border border-green-500/20">
-            <div className="text-green-400 text-sm font-semibold uppercase tracking-wider mb-2">CALL Value</div>
-            <div className="text-6xl font-black text-white">${callValue.toFixed(2)}</div>
-          </div>
-          <div className="bg-gradient-to-br from-red-500/10 to-red-600/5 backdrop-blur-xl rounded-3xl p-8 border border-red-500/20">
-            <div className="text-red-400 text-sm font-semibold uppercase tracking-wider mb-2">PUT Value</div>
-            <div className="text-6xl font-black text-white">${putValue.toFixed(2)}</div>
-          </div>
-        </div>
-
-        {/* Heatmap Section */}
-        <div className="bg-white/5 backdrop-blur-xl rounded-3xl p-8 border border-white/10">
-          <h2 className="text-4xl font-black text-white mb-4">
-            Options Price - Interactive Heatmap
-          </h2>
-          <p className="text-gray-400 mb-8 text-lg">
-            Explore how option prices fluctuate with varying 'Spot Prices and Volatility' levels using interactive heatmap parameters, all while maintaining a constant 'Strike Price'.
-          </p>
-
-          {/* Call Price Heatmap */}
-          <div className="mb-12">
-            <h3 className="text-2xl font-bold text-white mb-6">Call Price Heatmap</h3>
-            <div className="bg-black/50 rounded-2xl p-6 overflow-x-auto">
-              <div className="inline-block min-w-full relative">
-                <div className="flex mb-2">
-                  <div className="w-16"></div>
-                  <div className="flex-1 text-center text-sm font-semibold text-yellow-400 mb-2">
-                    Spot Price →
-                  </div>
-                </div>
-                <div className="absolute left-0 top-1/2 transform -translate-y-1/2 -translate-x-12">
-                  <div className="text-sm font-semibold text-yellow-400 transform -rotate-90 whitespace-nowrap">
-                    ← Volatility (σ)
-                  </div>
-                </div>
-                <div className="flex mb-2">
-                  <div className="w-16"></div>
-                  {spotLabels.map((label, idx) => (
-                    <div key={idx} className="w-24 text-center text-xs text-gray-400 font-semibold">
-                      {label}
+              <div className="parameter-grid">
+                {PARAMETERS.map((field) => {
+                  const value = field.percentage ? params[field.key] * 100 : params[field.key];
+                  const id = `parameter-${field.key}`;
+                  return (
+                    <div className={`parameter-field parameter-${field.key}`} key={field.key}>
+                      <div className="parameter-label-row">
+                        <label htmlFor={id}>{field.label}</label>
+                        <button {...infoTriggerProps(field.help, `parameter-${field.key}`)}>i</button>
+                      </div>
+                      <div className="number-input-wrap">
+                        <span className="parameter-symbol">{field.symbol}</span>
+                        <input
+                          id={id}
+                          type="number"
+                          inputMode="decimal"
+                          min={field.min}
+                          max={field.max}
+                          step={field.step}
+                          value={value}
+                          onChange={(event) => handleValueChange(field.key, event.target.value, field.percentage)}
+                          aria-label={`${field.label}${field.percentage ? ', percent' : ''}`}
+                        />
+                        <span className="input-unit">{field.unit}</span>
+                      </div>
+                      <span className="parameter-caption">
+                        {field.key === 'spotPrice' && 'Underlying asset'}
+                        {field.key === 'strikePrice' && 'Contract reference'}
+                        {field.key === 'timeToMaturity' && 'Years remaining'}
+                        {field.key === 'volatility' && 'Annualized'}
+                        {field.key === 'riskFreeRate' && 'Annualized'}
+                      </span>
                     </div>
+                  );
+                })}
+              </div>
+
+              <div className="input-footnote"><span className="status-pulse" /> PRICES UPDATE IN REAL TIME <span>·</span> DECIMALS ACCEPTED</div>
+            </div>
+
+            <div className="results-panel reveal">
+              <div className="panel-heading results-heading">
+                <div>
+                  <span className="micro-label">MODEL OUTPUT · LIVE</span>
+                  <h3>Option value</h3>
+                </div>
+                <span className="results-currency">USD</span>
+              </div>
+              <div className="price-card-grid">
+                <article className="price-card call-card">
+                  <div className="price-card-top"><span className="option-tag"><i /> CALL</span><span className="option-glyph"><DirectionArrow /></span></div>
+                  <div className="price-amount" key={`call-${prices.call.toFixed(2)}`}>{formatMoney(prices.call)}</div>
+                  <div className="price-description">Right to buy at the strike</div>
+                  <div className="price-card-bottom"><span>EUROPEAN CALL</span><span>01</span></div>
+                </article>
+                <article className="price-card put-card">
+                  <div className="price-card-top"><span className="option-tag"><i /> PUT</span><span className="option-glyph"><DirectionArrow direction="down-right" /></span></div>
+                  <div className="price-amount" key={`put-${prices.put.toFixed(2)}`}>{formatMoney(prices.put)}</div>
+                  <div className="price-description">Right to sell at the strike</div>
+                  <div className="price-card-bottom"><span>EUROPEAN PUT</span><span>02</span></div>
+                </article>
+              </div>
+              <div className="reading-strip">
+                <div className="reading-dot" />
+                <div><span>YOUR POSITION</span><strong>{moneynessLabel}</strong></div>
+                <div className="reading-divider" />
+                <div><span>SPOT / STRIKE</span><strong>{moneyness.toFixed(2)}×</strong></div>
+              </div>
+              <p className="results-disclaimer">Theoretical values under the current assumptions. For learning and exploration.</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="sensitivity-section page-width" id="sensitivity" aria-labelledby="sensitivity-heading">
+          <div className="section-heading reveal">
+            <div className="section-index">02 <span>—</span> SENSITIVITY</div>
+            <div>
+              <h2 id="sensitivity-heading">See the value move.</h2>
+              <p>Each cell reprices the option as spot and volatility change. Strike, time, and rate stay at your inputs.</p>
+            </div>
+          </div>
+
+          <div className="heatmap-panel glass-panel reveal">
+            <div className="heatmap-heading">
+              <div>
+                <span className="micro-label">PRICE SENSITIVITY</span>
+                <h3>{activeOption === 'call' ? 'Call' : 'Put'} value across conditions</h3>
+              </div>
+              <div className="option-switch" role="group" aria-label="Choose option type">
+                <button className={activeOption === 'call' ? 'selected' : ''} type="button" aria-pressed={activeOption === 'call'} onClick={() => { hideTooltip(); clearHeatmapNote(); setActiveOption('call'); }}>Call</button>
+                <button className={activeOption === 'put' ? 'selected' : ''} type="button" aria-pressed={activeOption === 'put'} onClick={() => { hideTooltip(); clearHeatmapNote(); setActiveOption('put'); }}>Put</button>
+              </div>
+            </div>
+
+            <div className="heatmap-meta"><span>VOLATILITY <i>↓</i></span><span>SPOT PRICE <i>→</i></span></div>
+            <div className="heatmap-scroll">
+              <div className="heatmap-table" role="group" aria-label={`${activeOption} option price sensitivity heatmap`}>
+                <div className="heatmap-row heatmap-axis-row">
+                  <span className="heatmap-corner">σ / S</span>
+                  {heatmap.spots.map((spot, columnIndex) => (
+                    <span className="spot-label" key={`spot-label-${columnIndex}`}>{formatMoney(spot).replace('.00', '')}</span>
                   ))}
                 </div>
-                {callHeatmapData.map((row, rowIdx) => (
-                  <div key={rowIdx} className="flex items-center mb-1">
-                    <div className="w-16 text-xs text-gray-400 font-semibold text-right pr-3">
-                      {volLabels[rowIdx]}
-                    </div>
-                    {row.map((cell, cellIdx) => (
-                      <div
-                        key={cellIdx}
-                        className="w-24 h-12 m-0.5 rounded flex items-center justify-center text-white text-sm font-bold cursor-pointer transition-all hover:scale-105 hover:shadow-lg hover:z-10 relative group"
-                        style={{
-                          backgroundColor: getHeatmapColor(cell.value, callMin, callMax),
-                          boxShadow: `0 0 20px ${getHeatmapColor(cell.value, callMin, callMax)}40`
-                        }}
-                      >
-                        {cell.value.toFixed(2)}
-                        <div className="absolute hidden group-hover:block bg-black/95 text-white text-xs rounded-lg p-2 -top-16 left-1/2 transform -translate-x-1/2 whitespace-nowrap border border-yellow-500/30 z-20">
-                          <div>Spot: {cell.spot.toFixed(2)}</div>
-                          <div>Vol: {cell.vol.toFixed(2)}</div>
-                          <div className="text-yellow-400">Value: ${cell.value.toFixed(2)}</div>
-                        </div>
-                      </div>
-                    ))}
+                {heatmap.cells.map((row, rowIndex) => (
+                  <div className="heatmap-row" key={`vol-row-${rowIndex}`}>
+                    <span className="vol-label">{formatPercent(heatmap.volatilities[rowIndex])}</span>
+                    {row.map((cell, columnIndex) => {
+                      const value = cell[activeOption];
+                      const id = heatmapId(rowIndex, columnIndex);
+                      const content = heatmapInfo(cell);
+                      return (
+                        <button
+                          type="button"
+                          className={`heat-cell ${value > heatmap.min + (heatmap.max - heatmap.min) * 0.78 ? 'light-cell' : ''}`}
+                          key={id}
+                          style={{ backgroundColor: getHeatColor(value, heatmap.min, heatmap.max) }}
+                          aria-label={`${activeOption} price ${formatMoney(value)} at spot ${formatMoney(cell.spot)}, volatility ${formatPercent(cell.volatility)}`}
+                          aria-describedby={heatmapNote?.id === id ? 'heatmap-selected-note' : tooltip?.id === id ? 'cursor-info-bubble' : undefined}
+                          onPointerEnter={(event) => {
+                            if (event.pointerType !== 'touch') showTooltip(event, content, id);
+                          }}
+                          onPointerMove={moveTooltip}
+                          onPointerLeave={(event) => {
+                            if (event.pointerType !== 'touch') hideTooltip();
+                          }}
+                          onPointerDown={(event) => handleHeatmapTouch(event, content, id)}
+                          onFocus={(event) => {
+                            if (event.currentTarget.matches(':focus-visible')) showTooltip(event, content, id, true);
+                          }}
+                          onBlur={hideTooltip}
+                        >
+                          {value.toFixed(2)}
+                        </button>
+                      );
+                    })}
                   </div>
                 ))}
               </div>
             </div>
-          </div>
 
-          {/* Put Price Heatmap */}
-          <div>
-            <h3 className="text-2xl font-bold text-white mb-6">Put Price Heatmap</h3>
-            <div className="bg-black/50 rounded-2xl p-6 overflow-x-auto">
-              <div className="inline-block min-w-full relative">
-                <div className="flex mb-2">
-                  <div className="w-16"></div>
-                  <div className="flex-1 text-center text-sm font-semibold text-yellow-400 mb-2">
-                    Spot Price →
-                  </div>
+            {heatmapNote && (
+              <div className={`heatmap-selected-note${heatmapNote.isClosing ? ' is-closing' : ''}`} id="heatmap-selected-note" role="status" aria-live="polite">
+                <div>
+                  <span className="heatmap-note-label">{heatmapNote.assessment}</span>
+                  <strong>{heatmapNote.title}</strong>
+                  <p>{heatmapNote.body}</p>
+                  <p className="heatmap-note-reason">{heatmapNote.reason}</p>
+                  <small>vs {heatmapNote.reference} current model value · {heatmapNote.impact}</small>
                 </div>
-                <div className="absolute left-0 top-1/2 transform -translate-y-1/2 -translate-x-12">
-                  <div className="text-sm font-semibold text-yellow-400 transform -rotate-90 whitespace-nowrap">
-                    ← Volatility (σ)
-                  </div>
-                </div>
-                <div className="flex mb-2">
-                  <div className="w-16"></div>
-                  {spotLabels.map((label, idx) => (
-                    <div key={idx} className="w-24 text-center text-xs text-gray-400 font-semibold">
-                      {label}
-                    </div>
-                  ))}
-                </div>
-                {putHeatmapData.map((row, rowIdx) => (
-                  <div key={rowIdx} className="flex items-center mb-1">
-                    <div className="w-16 text-xs text-gray-400 font-semibold text-right pr-3">
-                      {volLabels[rowIdx]}
-                    </div>
-                    {row.map((cell, cellIdx) => (
-                      <div
-                        key={cellIdx}
-                        className="w-24 h-12 m-0.5 rounded flex items-center justify-center text-white text-sm font-bold cursor-pointer transition-all hover:scale-105 hover:shadow-lg hover:z-10 relative group"
-                        style={{
-                          backgroundColor: getHeatmapColor(cell.value, putMin, putMax),
-                          boxShadow: `0 0 20px ${getHeatmapColor(cell.value, putMin, putMax)}40`
-                        }}
-                      >
-                        {cell.value.toFixed(2)}
-                        <div className="absolute hidden group-hover:block bg-black/95 text-white text-xs rounded-lg p-2 -top-16 left-1/2 transform -translate-x-1/2 whitespace-nowrap border border-yellow-500/30 z-20">
-                          <div>Spot: {cell.spot.toFixed(2)}</div>
-                          <div>Vol: {cell.vol.toFixed(2)}</div>
-                          <div className="text-yellow-400">Value: ${cell.value.toFixed(2)}</div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ))}
+                <button type="button" aria-label="Close scenario details" onClick={clearHeatmapNote}>×</button>
               </div>
+            )}
+
+            <div className="heatmap-footer">
+              <div className="heatmap-legend"><span>LOW</span><div className="legend-gradient" /><span>HIGH</span></div>
+              <p><span className="desktop-instruction">Hover or focus a cell for its scenario.</span><span className="touch-instruction">Tap a cell for its scenario.</span></p>
+            </div>
+          </div>
+        </section>
+
+        <section className="model-notes-section page-width" id="model-notes" aria-labelledby="notes-heading">
+          <div className="section-heading reveal">
+            <div className="section-index">03 <span>—</span> FIELD NOTES</div>
+            <div>
+              <h2 id="notes-heading">A little context helps.</h2>
+              <p>Use the model as a way to explore relationships, not as a promise about a future price.</p>
             </div>
           </div>
 
-          {/* Legend */}
-          <div className="mt-8 flex items-center justify-center gap-4">
-            <span className="text-gray-400 text-sm font-semibold">Low</span>
-            <div className="flex h-10 rounded-xl overflow-hidden shadow-lg border border-white/10">
-              <div className="w-16 h-full" style={{ backgroundColor: '#2d1b3d' }}></div>
-              <div className="w-16 h-full" style={{ backgroundColor: '#3d1a4d' }}></div>
-              <div className="w-16 h-full" style={{ backgroundColor: '#5a2d6b' }}></div>
-              <div className="w-16 h-full" style={{ backgroundColor: '#7d4a9d' }}></div>
-              <div className="w-16 h-full" style={{ backgroundColor: '#9b6dba' }}></div>
-              <div className="w-16 h-full" style={{ backgroundColor: '#b895d1' }}></div>
-              <div className="w-16 h-full" style={{ backgroundColor: '#d4b5e8' }}></div>
-            </div>
-            <span className="text-gray-400 text-sm font-semibold">High</span>
+          <div className="notes-grid reveal">
+            <article className="note-card">
+              <span className="note-number">01 / CALL</span>
+              <div className="note-glyph call-glyph"><DirectionArrow /></div>
+              <h3>The right to buy.</h3>
+              <p>A call becomes more valuable as the asset moves above its strike, all else equal.</p>
+            </article>
+            <article className="note-card">
+              <span className="note-number">02 / PUT</span>
+              <div className="note-glyph put-glyph"><DirectionArrow direction="down-right" /></div>
+              <h3>The right to sell.</h3>
+              <p>A put becomes more valuable as the asset moves below its strike, all else equal.</p>
+            </article>
+            <article className="note-card note-card-featured">
+              <span className="note-number">03 / MODEL</span>
+              <div className="note-glyph model-glyph">∿</div>
+              <h3>Time creates room.</h3>
+              <p>More volatility and more time can expand the range of possible outcomes.</p>
+            </article>
           </div>
+
+          <details className="assumptions-panel glass-panel reveal">
+            <summary><span><span className="micro-label">UNDER THE HOOD</span><strong>What this model assumes</strong></span><span className="details-plus">+</span></summary>
+            <div className="assumptions-content">
+              <p>This calculator uses the standard Black–Scholes model for European options, with no dividend yield. It assumes a constant volatility and risk-free rate over the option’s life, and continuous compounding.</p>
+              <div className="assumption-tags"><span>EUROPEAN EXERCISE</span><span>NO DIVIDENDS</span><span>CONSTANT σ & r</span><span>CONTINUOUS COMPOUNDING</span></div>
+            </div>
+          </details>
+        </section>
+      </main>
+
+      <footer className="site-footer page-width">
+        <span className="footer-copyright">© 2026 Black–Scholes · Aryan Dwivedi</span>
+        <span className="footer-contact"><span>Contact</span> aryandwivedi25@iisertvm.ac.in</span>
+      </footer>
+
+      {tooltip && (
+        <div
+          key={tooltip.id}
+          className={`cursor-info-bubble${tooltip.isClosing ? ' is-closing' : ''}`}
+          id="cursor-info-bubble"
+          role="tooltip"
+          ref={tooltipRef}
+          style={{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }}
+        >
+          <div className="bubble-topline"><span>MODEL NOTE</span><i /></div>
+          <strong>{tooltip.title}</strong>
+          <p>{tooltip.body}</p>
+          {tooltip.assessment && (
+            <div className={`bubble-assessment assessment-${tooltip.assessmentType}`}>
+              <strong>{tooltip.assessment}</strong>
+              <span>Current model value: {tooltip.reference}</span>
+            </div>
+          )}
+          {tooltip.reason && <p className="bubble-reason">{tooltip.reason}</p>}
+          {tooltip.impact && <div className="bubble-impact"><span><DirectionArrow /></span>{tooltip.impact}</div>}
+          <div className="bubble-bottomline">BLACK–SCHOLES / FIELD GUIDE</div>
         </div>
-      </div>
+      )}
     </div>
   );
-};
+}
 
 export default App;
